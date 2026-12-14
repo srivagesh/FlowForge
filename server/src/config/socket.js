@@ -6,9 +6,13 @@ import { Execution } from '../models/Execution.js';
 let ioInstance = null;
 
 export function initSocketServer(httpServer) {
+  const allowedOrigins = env.CLIENT_ORIGIN.split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
   ioInstance = new Server(httpServer, {
     cors: {
-      origin: env.CLIENT_ORIGIN,
+      origin: allowedOrigins,
       credentials: true,
     },
   });
