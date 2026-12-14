@@ -1,7 +1,7 @@
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { env } from './env.js';
-import { Execution } from '../models/Execution.js';
+import { getStore } from '../repositories/index.js';
 
 let ioInstance = null;
 
@@ -41,7 +41,7 @@ export function initSocketServer(httpServer) {
     socket.on('execution:subscribe', async (executionId) => {
       if (!executionId) return;
       try {
-        const exec = await Execution.findOne({ _id: executionId, owner: socket.userId }).select('_id');
+        const exec = await getStore().executions.findByIdForOwner(executionId, socket.userId);
         if (exec) {
           socket.join(`execution:${executionId}`);
         }

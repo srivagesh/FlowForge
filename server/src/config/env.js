@@ -10,6 +10,8 @@ const envSchema = z.object({
     .string()
     .min(1, 'MONGODB_URI is required')
     .default('mongodb://127.0.0.1:27017/flowforge'),
+  POSTGRES_URL: z.string().optional().default(''),
+  DATABASE_URL: z.string().optional().default(''),
   JWT_SECRET: z
     .string()
     .min(16, 'JWT_SECRET must be at least 16 characters long'),
@@ -31,3 +33,11 @@ export function parseEnv(source = process.env) {
 }
 
 export const env = parseEnv(process.env);
+
+export function getPostgresConnectionString() {
+  return process.env.POSTGRES_URL || process.env.DATABASE_URL || env.POSTGRES_URL || env.DATABASE_URL || '';
+}
+
+export function isPostgresMode() {
+  return Boolean(getPostgresConnectionString() && !process.env.MONGODB_URI);
+}

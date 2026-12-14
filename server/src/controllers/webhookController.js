@@ -1,13 +1,13 @@
-import { Workflow } from '../models/Workflow.js';
-import { Execution } from '../models/Execution.js';
+import { getStore } from '../repositories/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { dispatchExecution, getQueueDriver } from '../queue/dispatcher.js';
 
 export async function triggerWebhook(req, res, next) {
   try {
     const { workflowId, token } = req.params;
+    const store = getStore();
 
-    const workflow = await Workflow.findById(workflowId);
+    const workflow = await store.workflows.findByIdForWebhook(workflowId);
     if (!workflow || workflow.webhookToken !== token) {
       return next(new ApiError(404, 'Webhook endpoint not found'));
     }
@@ -23,7 +23,7 @@ export async function triggerWebhook(req, res, next) {
       receivedAt: new Date().toISOString(),
     };
 
-    const execution = await Execution.create({
+    const execution = await store.executions.create({
       workflow: workflow._id,
       owner: workflow.owner,
       workflowName: workflow.name,

@@ -1,11 +1,11 @@
-import { Workflow } from '../models/Workflow.js';
-import { Execution } from '../models/Execution.js';
+import { getStore } from '../repositories/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { dispatchExecution, getQueueDriver } from '../queue/dispatcher.js';
 
 export async function executeWorkflowManually(req, res, next) {
   try {
-    const workflow = await Workflow.findOne({ _id: req.params.id, owner: req.user._id });
+    const store = getStore();
+    const workflow = await store.workflows.findByIdForOwner(req.params.id, req.user._id);
     if (!workflow) {
       return next(new ApiError(404, 'Workflow not found'));
     }
@@ -21,7 +21,7 @@ export async function executeWorkflowManually(req, res, next) {
       return next(new ApiError(400, 'Workflow must include a trigger node before execution'));
     }
 
-    const execution = await Execution.create({
+    const execution = await store.executions.create({
       workflow: workflow._id,
       owner: req.user._id,
       workflowName: workflow.name,
@@ -33,9 +33,10 @@ export async function executeWorkflowManually(req, res, next) {
 
     await dispatchExecution(execution._id, { runSync: Boolean(sync) });
 
-    const latestExecution = sync ? await Execution.findById(execution._id) : execution;
+    const latestExecution =
+      sync || process.env.VERCEL ? await store.executions.findById(execution._id) : execution;
 
-    return res.status(sync ? 200 : 202).json({
+    return res.status(sync || process.env.VERCEL ? 200 : 202).json({
       success: true,
       data: {
         execution: latestExecution,
@@ -52,20 +53,12 @@ export async function listExecutions(req, res, next) {
     const limit = Math.min(Math.max(Number(req.query.limit) || 25, 1), 100);
     const page = Math.max(Number(req.query.page) || 1, 1);
 
-    const filter = { owner: req.user._id };
-    if (workflowId) filter.workflow = workflowId;
-    if (status && ['queued', 'running', 'success', 'failed'].includes(status)) {
-      filter.status = status;
-    }
-
-    const [executions, total] = await Promise.all([
-      Execution.find(filter)
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .select('-triggerPayload'),
-      Execution.countDocuments(filter),
-    ]);
+    const { executions, total } = await getStore().executions.listByOwner(req.user._id, {
+      workflowId,
+      status,
+      page,
+      limit,
+    });
 
     return res.status(200).json({
       success: true,
@@ -86,7 +79,7 @@ export async function listExecutions(req, res, next) {
 
 export async function getExecution(req, res, next) {
   try {
-    const execution = await Execution.findOne({ _id: req.params.id, owner: req.user._id });
+    const execution = await getStore().executions.findByIdForOwner(req.params.id, req.user._id);
     if (!execution) {
       return next(new ApiError(404, 'Execution not found'));
     }

@@ -8,6 +8,7 @@ import workflowRoutes from './routes/workflowRoutes.js';
 import executionRoutes from './routes/executionRoutes.js';
 import webhookRoutes from './routes/webhookRoutes.js';
 import { getQueueDriver } from './queue/dispatcher.js';
+import { getStore } from './repositories/index.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 
 export function createApp() {
@@ -40,6 +41,7 @@ export function createApp() {
       success: true,
       service: 'flowforge-server',
       environment: env.NODE_ENV,
+      databaseDriver: getStore().driverName,
       queueDriver: getQueueDriver(),
       timestamp: new Date().toISOString(),
     });

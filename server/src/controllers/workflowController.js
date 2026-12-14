@@ -1,5 +1,4 @@
-import { Workflow } from '../models/Workflow.js';
-import { Execution } from '../models/Execution.js';
+import { getStore } from '../repositories/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { buildSampleWorkflows } from '../seed/sampleWorkflows.js';
 import { assertValidWorkflowGraph } from '../validators/workflowSchemas.js';
@@ -21,42 +20,13 @@ export async function listWorkflows(req, res, next) {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const statusFilter = req.query.status;
+    const store = getStore();
 
-    const filter = { owner: req.user._id };
-    if (search) {
-      filter.name = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
-    }
-    if (statusFilter === 'active') {
-      filter.isActive = true;
-    } else if (statusFilter === 'inactive') {
-      filter.isActive = false;
-    }
-
-    const [workflows, allOwnedWorkflows, recentExecutions, executionStatsAgg] = await Promise.all([
-      Workflow.find(filter).sort({ updatedAt: -1 }),
-      Workflow.find({ owner: req.user._id }).select('isActive'),
-      Execution.find({ owner: req.user._id })
-        .sort({ createdAt: -1 })
-        .limit(5)
-        .select('workflow workflowName status triggerType durationMs createdAt'),
-      Execution.aggregate([
-        { $match: { owner: req.user._id } },
-        {
-          $group: {
-            _id: '$status',
-            count: { $sum: 1 },
-          },
-        },
-      ]),
-    ]);
-
-    const statusCounts = executionStatsAgg.reduce(
-      (acc, item) => {
-        acc[item._id] = item.count;
-        return acc;
-      },
-      { queued: 0, running: 0, success: 0, failed: 0 }
-    );
+    const [{ workflows, totalCount, activeCount }, { recentExecutions, statusCounts }] =
+      await Promise.all([
+        store.workflows.listByOwner(req.user._id, { search, status: statusFilter }),
+        store.executions.getSummaryByOwner(req.user._id),
+      ]);
 
     const totalExecutions =
       statusCounts.queued + statusCounts.running + statusCounts.success + statusCounts.failed;
@@ -71,8 +41,8 @@ export async function listWorkflows(req, res, next) {
       data: {
         workflows,
         stats: {
-          totalWorkflows: allOwnedWorkflows.length,
-          activeWorkflows: allOwnedWorkflows.filter((w) => w.isActive).length,
+          totalWorkflows: totalCount,
+          activeWorkflows: activeCount,
           totalExecutions,
           successExecutions: statusCounts.success,
           failedExecutions: statusCounts.failed,
@@ -91,8 +61,7 @@ export async function createWorkflow(req, res, next) {
     const { name, description, isActive, nodes, edges } = req.body;
     const initialNodes = nodes && nodes.length > 0 ? nodes : [createDefaultTriggerNode()];
 
-    const workflow = await Workflow.create({
-      owner: req.user._id,
+    const workflow = await getStore().workflows.create(req.user._id, {
       name,
       description,
       isActive,
@@ -111,7 +80,7 @@ export async function createWorkflow(req, res, next) {
 
 export async function getWorkflow(req, res, next) {
   try {
-    const workflow = await Workflow.findOne({ _id: req.params.id, owner: req.user._id });
+    const workflow = await getStore().workflows.findByIdForOwner(req.params.id, req.user._id);
     if (!workflow) {
       return next(new ApiError(404, 'Workflow not found'));
     }
@@ -127,16 +96,17 @@ export async function getWorkflow(req, res, next) {
 
 export async function updateWorkflow(req, res, next) {
   try {
-    const workflow = await Workflow.findOne({ _id: req.params.id, owner: req.user._id });
-    if (!workflow) {
+    const store = getStore();
+    const existing = await store.workflows.findByIdForOwner(req.params.id, req.user._id);
+    if (!existing) {
       return next(new ApiError(404, 'Workflow not found'));
     }
 
     const { name, description, isActive, nodes, edges } = req.body;
 
     if (nodes !== undefined || edges !== undefined) {
-      const nextNodes = nodes !== undefined ? nodes : workflow.nodes.map((n) => n.toObject());
-      const nextEdges = edges !== undefined ? edges : workflow.edges.map((e) => e.toObject());
+      const nextNodes = nodes !== undefined ? nodes : existing.nodes;
+      const nextEdges = edges !== undefined ? edges : existing.edges;
       const check = assertValidWorkflowGraph(nextNodes, nextEdges);
       if (!check.success) {
         const details = check.error.issues.map((issue) => ({
@@ -147,13 +117,13 @@ export async function updateWorkflow(req, res, next) {
       }
     }
 
-    if (name !== undefined) workflow.name = name;
-    if (description !== undefined) workflow.description = description;
-    if (isActive !== undefined) workflow.isActive = isActive;
-    if (nodes !== undefined) workflow.nodes = nodes;
-    if (edges !== undefined) workflow.edges = edges;
-
-    await workflow.save();
+    const workflow = await store.workflows.updateForOwner(req.params.id, req.user._id, {
+      name,
+      description,
+      isActive,
+      nodes,
+      edges,
+    });
 
     return res.status(200).json({
       success: true,
@@ -166,13 +136,15 @@ export async function updateWorkflow(req, res, next) {
 
 export async function toggleWorkflow(req, res, next) {
   try {
-    const workflow = await Workflow.findOne({ _id: req.params.id, owner: req.user._id });
-    if (!workflow) {
+    const store = getStore();
+    const existing = await store.workflows.findByIdForOwner(req.params.id, req.user._id);
+    if (!existing) {
       return next(new ApiError(404, 'Workflow not found'));
     }
 
-    workflow.isActive = !workflow.isActive;
-    await workflow.save();
+    const workflow = await store.workflows.updateForOwner(req.params.id, req.user._id, {
+      isActive: !existing.isActive,
+    });
 
     return res.status(200).json({
       success: true,
@@ -185,13 +157,13 @@ export async function toggleWorkflow(req, res, next) {
 
 export async function duplicateWorkflow(req, res, next) {
   try {
-    const existing = await Workflow.findOne({ _id: req.params.id, owner: req.user._id });
+    const store = getStore();
+    const existing = await store.workflows.findByIdForOwner(req.params.id, req.user._id);
     if (!existing) {
       return next(new ApiError(404, 'Workflow not found'));
     }
 
-    const copy = await Workflow.create({
-      owner: req.user._id,
+    const copy = await store.workflows.create(req.user._id, {
       name: `${existing.name} (Copy)`,
       description: existing.description,
       isActive: false,
@@ -210,16 +182,10 @@ export async function duplicateWorkflow(req, res, next) {
 
 export async function deleteWorkflow(req, res, next) {
   try {
-    const workflow = await Workflow.findOneAndDelete({
-      _id: req.params.id,
-      owner: req.user._id,
-    });
-
-    if (!workflow) {
+    const deleted = await getStore().workflows.deleteForOwner(req.params.id, req.user._id);
+    if (!deleted) {
       return next(new ApiError(404, 'Workflow not found'));
     }
-
-    await Execution.deleteMany({ workflow: workflow._id, owner: req.user._id });
 
     return res.status(200).json({
       success: true,
@@ -232,16 +198,13 @@ export async function deleteWorkflow(req, res, next) {
 
 export async function seedSampleWorkflowsForUser(req, res, next) {
   try {
+    const store = getStore();
     const samples = buildSampleWorkflows();
-    const existingNames = new Set(
-      (await Workflow.find({ owner: req.user._id }).select('name')).map((w) => w.name)
-    );
+    const { workflows: existing } = await store.workflows.listByOwner(req.user._id);
+    const existingNames = new Set(existing.map((w) => w.name));
 
-    const toCreate = samples
-      .filter((sample) => !existingNames.has(sample.name))
-      .map((sample) => ({ ...sample, owner: req.user._id }));
-
-    const created = toCreate.length > 0 ? await Workflow.insertMany(toCreate) : [];
+    const toCreate = samples.filter((sample) => !existingNames.has(sample.name));
+    const created = await store.workflows.insertManyForOwner(req.user._id, toCreate);
 
     return res.status(201).json({
       success: true,

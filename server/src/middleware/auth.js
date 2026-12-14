@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
-import { User } from '../models/User.js';
+import { getStore } from '../repositories/index.js';
 import { ApiError } from '../utils/ApiError.js';
 
 export function signToken(userId) {
@@ -22,7 +22,7 @@ export async function requireAuth(req, _res, next) {
     }
 
     const payload = jwt.verify(token, env.JWT_SECRET);
-    const user = await User.findById(payload.sub);
+    const user = await getStore().users.findById(payload.sub);
     if (!user) {
       return next(new ApiError(401, 'User account no longer exists'));
     }
