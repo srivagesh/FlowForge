@@ -60,7 +60,9 @@ export function NodeInspector() {
   }
 
   const data = selectedNode.data || {};
-  const apiBase = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+  const apiBase =
+    import.meta.env.VITE_API_URL ||
+    (import.meta.env.PROD ? `${window.location.origin}/api` : 'http://localhost:5000/api');
   const webhookUrl =
     workflow && workflow.webhookToken
       ? `${apiBase}/webhooks/${workflow._id}/${workflow.webhookToken}`
